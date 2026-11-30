@@ -176,18 +176,23 @@ func (p *Plugin) Reconfigure() error {
 	// A failure of a store that was actually configured leaves the saved
 	// selection unchanged. Switching stores on a transient error would send
 	// later reads and writes to a different place than the archives already written.
-	filesBackend, err := p.openFileBackend()
+	// One snapshot for the open and for the decision to also open the source
+	// store. A save between those two reads could test a different store than
+	// the one that was opened.
+	conf := p.getConfiguration()
+	filesBackend, err := p.openFileBackend(conf)
 	if err != nil {
 		p.Client.Log.Error("unable to initialize the files storage", "err", err)
 		return errors.Wrap(err, "unable to initialize the files storage")
 	}
 
 	sourceBackend := filesBackend
-	if p.getConfiguration().AmazonS3BucketSettings.EffectiveDriver() != config.FilestoreDriverServer {
-		if p.Client.Configuration.GetUnsanitizedConfig() == nil {
-			return errors.New("server configuration is not available")
+	if conf.AmazonS3BucketSettings.EffectiveDriver() != config.FilestoreDriverServer {
+		fileSettings, settingsErr := p.serverFileSettings()
+		if settingsErr != nil {
+			return settingsErr
 		}
-		sourceBackend, err = p.newFileBackend(p.Client.Configuration.GetUnsanitizedConfig().FileSettings)
+		sourceBackend, err = p.newFileBackend(fileSettings)
 		if err != nil {
 			p.Client.Log.Error("unable to initialize the Mattermost file store", "err", err)
 			return errors.Wrap(err, "unable to initialize the Mattermost file store")
@@ -195,7 +200,7 @@ func (p *Plugin) Reconfigure() error {
 	}
 
 	// Perform a filesystem check if enabled
-	if p.configuration.EnableFilestoreConnectionTest {
+	if conf.EnableFilestoreConnectionTest {
 		p.Client.Log.Debug("Performing filestore connection test")
 		if err = filesBackend.TestConnection(); err != nil {
 			err = errors.Wrap(err, "connection test for filestore failed")
@@ -271,14 +276,13 @@ func (p *Plugin) Reconfigure() error {
 
 // openFileBackend opens the store selected in the plugin settings, or the
 // Mattermost server file store when the selection is "server".
-func (p *Plugin) openFileBackend() (filestore.FileBackend, error) {
-	conf := p.getConfiguration()
+func (p *Plugin) openFileBackend(conf *config.Configuration) (filestore.FileBackend, error) {
 	switch conf.AmazonS3BucketSettings.EffectiveDriver() {
 	case config.FilestoreDriverS3:
+		// The selected driver wins over a leftover Settings.DriverName. A saved
+		// S3 choice that still says "local" would otherwise write the hold to disk.
 		settings := conf.AmazonS3BucketSettings.Settings
-		if settings.DriverName == nil || *settings.DriverName == "" {
-			settings.DriverName = mattermostModel.NewPointer(mattermostModel.ImageDriverS3)
-		}
+		settings.DriverName = mattermostModel.NewPointer(mattermostModel.ImageDriverS3)
 		return filestore.NewFileBackend(FixedFileSettingsToFileBackendSettings(settings))
 	case config.FilestoreDriverAzure:
 		settings := pluginAzureSettings(conf.AmazonS3BucketSettings.Azure)
@@ -343,51 +347,22 @@ func pluginAzureSettings(in config.AzureBlobSettings) azureblob.Settings {
 	return settings
 }
 
-// newFileBackend opens the Mattermost server file store.
-// DriverName azureblob cannot go through the v6 filestore: that package
-// rejects the driver, and the v6 FileSettings struct drops Azure* fields
-// when the server config is decoded. Those fields are read from the
-// configurations table, MM_CONFIG, and MM_FILESETTINGS_AZURE*.
+// newFileBackend opens the Mattermost server file store from the config the
+// running server already applied. That snapshot includes Azure fields and the
+// untrusted-connection policy, so a native azureblob server store uses
+// Mattermost's own client rather than a second copy of the settings.
 func (p *Plugin) newFileBackend(fileSettings mattermostModel.FileSettings) (filestore.FileBackend, error) {
 	fileSettings.SetDefaults(true)
-	if fileSettings.DriverName != nil && *fileSettings.DriverName == azureblob.DriverName {
-		settings, err := p.azureBlobSettings()
-		if err != nil {
-			return nil, err
-		}
-		p.Client.Log.Debug("Legal hold filestore is Azure Blob", "account", settings.StorageAccount, "container", settings.Container, "auth_mode", settings.AuthMode)
-		return azureblob.New(settings)
+	allowed := ""
+	if cfg := p.Client.Configuration.GetUnsanitizedConfig(); cfg != nil && cfg.ServiceSettings.AllowedUntrustedInternalConnections != nil {
+		allowed = *cfg.ServiceSettings.AllowedUntrustedInternalConnections
 	}
-	return filestore.NewFileBackend(FixedFileSettingsToFileBackendSettings(fileSettings))
-}
-
-func (p *Plugin) azureBlobSettings() (azureblob.Settings, error) {
-	// MM_CONFIG names the live server config. A file that cannot be read, or a
-	// database query that fails, is returned as an error. A different file is
-	// not substituted. Environment variables still override afterwards, which
-	// is how an env-only deployment supplies Azure settings.
-	mmConfig := os.Getenv("MM_CONFIG")
-	raw, err := loadServerConfigJSON(mmConfig, os.ReadFile, func() ([]byte, error) {
-		if strings.Contains(mmConfig, "://") {
-			return readActiveConfigurationDSN(mmConfig)
-		}
-		if p.SQLStore == nil {
-			return nil, nil
-		}
-		return p.SQLStore.ActiveConfiguration()
-	})
-	// A named file or DSN that fails is not replaced with some other source.
-	// An empty MM_CONFIG uses the server's default file search (config/config.json,
-	// then config.json). A missing file is env-only. The application database is
-	// not consulted: after a rollback off database config, its row is stale.
-	if err != nil {
-		return azureblob.Settings{}, err
+	driver := ""
+	if fileSettings.DriverName != nil {
+		driver = *fileSettings.DriverName
 	}
-	settings, err := azureblob.SettingsFromConfigJSON(raw)
-	if err != nil {
-		return azureblob.Settings{}, err
-	}
-	return azureblob.ApplyEnv(settings, os.LookupEnv), nil
+	p.Client.Log.Debug("Legal hold is using the Mattermost file store", "driver", driver)
+	return filestore.NewFileBackend(filestore.NewFileBackendSettingsFromConfig(&fileSettings, true, false, allowed))
 }
 
 // defaultServerConfigFile is the file name the server uses when --config and

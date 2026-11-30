@@ -244,13 +244,17 @@ func TestLoadServerConfigJSON(t *testing.T) {
 	})
 
 	t.Run("relative MM_CONFIG ignores a config file beyond the server search", func(t *testing.T) {
-		wd, err := os.Getwd()
-		require.NoError(t, err)
-		tooFar := wd
-		for range configSearchDepth {
-			tooFar = filepath.Dir(tooFar)
+		// Five levels under a fixture root, not configSearchDepth and not the
+		// checkout path. A shallow working directory used to walk up to / and
+		// treat the filesystem root as a candidate.
+		root := t.TempDir()
+		wd := root
+		for range 5 {
+			wd = filepath.Join(wd, "level")
 		}
-		stale := filepath.Join(tooFar, "config", "config.json")
+		require.NoError(t, os.MkdirAll(wd, 0o755))
+		t.Chdir(wd)
+		stale := filepath.Join(root, "config", "config.json")
 		live := filepath.Join(wd, "config.json")
 
 		raw, err := loadServerConfigJSON("config.json", func(path string) ([]byte, error) {
@@ -361,7 +365,7 @@ func TestOpenFileBackendEmptyAzureUsesServerStore(t *testing.T) {
 	p.SetDriver(&plugintest.Driver{})
 	p.Client = pluginapi.NewClient(p.API, p.Driver)
 	api.On("LogInfo", mock.Anything, mock.Anything, mock.Anything).Maybe()
-	api.On("LogDebug", mock.Anything, mock.Anything).Maybe()
+	api.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Maybe()
 	api.On("GetUnsanitizedConfig").Return(&mattermostModel.Config{
 		FileSettings: mattermostModel.FileSettings{
 			DriverName: mattermostModel.NewPointer(mattermostModel.ImageDriverLocal),
@@ -375,7 +379,7 @@ func TestOpenFileBackendEmptyAzureUsesServerStore(t *testing.T) {
 		},
 	})
 
-	backend, err := p.openFileBackend()
+	backend, err := p.openFileBackend(p.getConfiguration())
 	require.NoError(t, err)
 	require.Equal(t, mattermostModel.ImageDriverLocal, backend.DriverName())
 
@@ -384,6 +388,32 @@ func TestOpenFileBackendEmptyAzureUsesServerStore(t *testing.T) {
 	written, err := os.ReadFile(filepath.Join(dir, "holds", "index.json"))
 	require.NoError(t, err)
 	require.Equal(t, "hold", string(written))
+}
+
+func TestOpenFileBackendS3IgnoresANestedLocalDriver(t *testing.T) {
+	dir := t.TempDir()
+	p := &Plugin{}
+	api := &plugintest.API{}
+	p.SetAPI(api)
+	p.SetDriver(&plugintest.Driver{})
+	p.Client = pluginapi.NewClient(p.API, p.Driver)
+	api.On("LogDebug", mock.Anything, mock.Anything).Maybe()
+	p.setConfiguration(&config.Configuration{
+		AmazonS3BucketSettings: config.AmazonS3BucketSettings{
+			DriverName: config.FilestoreDriverS3,
+			Settings: mattermostModel.FileSettings{
+				DriverName: mattermostModel.NewPointer(mattermostModel.ImageDriverLocal),
+				Directory:  mattermostModel.NewPointer(dir),
+			},
+		},
+	})
+
+	backend, err := p.openFileBackend(p.getConfiguration())
+	require.NoError(t, err)
+	require.Equal(t, mattermostModel.ImageDriverS3, backend.DriverName())
+	entries, readErr := os.ReadDir(dir)
+	require.NoError(t, readErr)
+	require.Empty(t, entries)
 }
 
 func TestOpenFileBackendAzureAccountStaysDedicated(t *testing.T) {
@@ -403,7 +433,7 @@ func TestOpenFileBackendAzureAccountStaysDedicated(t *testing.T) {
 		},
 	})
 
-	_, err := p.openFileBackend()
+	_, err := p.openFileBackend(p.getConfiguration())
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "missing azure container setting")
 }

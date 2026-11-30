@@ -216,7 +216,12 @@ func (b *Backend) Reader(p string) (filestore.ReadCloseSeeker, error) {
 	if props.ContentLength == nil {
 		return nil, fmt.Errorf("missing content length for %q", p)
 	}
-	return newRangeReader(client, *props.ContentLength, b.timeout), nil
+	if props.ETag == nil {
+		return nil, fmt.Errorf("missing etag for %q", p)
+	}
+	// Later range requests match this etag. A blob replaced after the size
+	// was read must fail instead of returning a short body as success.
+	return newRangeReader(client, *props.ContentLength, *props.ETag, b.timeout), nil
 }
 
 func (b *Backend) ReadFile(p string) ([]byte, error) {
@@ -293,16 +298,27 @@ func (b *Backend) CopyFile(oldPath, newPath string) error {
 		return err
 	}
 	src := srcClient.URL()
-	if _, err := dst.StartCopyFromURL(ctx, src, nil); err != nil {
+	started, err := dst.StartCopyFromURL(ctx, src, nil)
+	if err != nil {
 		return fmt.Errorf("unable to copy %q to %q: %w", oldPath, newPath, err)
 	}
+	if started.CopyID == nil || *started.CopyID == "" {
+		return fmt.Errorf("azure copy from %q to %q returned no copy id", oldPath, newPath)
+	}
+	copyID := *started.CopyID
 	for {
 		props, err := dst.GetProperties(ctx, nil)
 		if err != nil {
 			return fmt.Errorf("unable to read copy status for %q: %w", newPath, err)
 		}
+		// A missing or different copy id means this blob is no longer the copy
+		// that was just started. Treating that as success lets MoveFile delete
+		// the source after another writer replaced the destination.
+		if props.CopyID == nil || *props.CopyID != copyID {
+			return fmt.Errorf("azure copy from %q to %q lost copy id %q", oldPath, newPath, copyID)
+		}
 		if props.CopyStatus == nil {
-			return nil
+			return fmt.Errorf("azure copy %q has no status", copyID)
 		}
 		switch *props.CopyStatus {
 		case blob.CopyStatusTypeSuccess:
@@ -487,8 +503,12 @@ func stageBlocks(ctx context.Context, bb *blockblob.Client, fr io.Reader, p stri
 	var ids []string
 	var total int64
 	for {
-		n, err := io.ReadFull(fr, buf)
-		if n > 0 {
+		n, err := readBlock(fr, buf)
+		// A short final block ends with io.EOF from the underlying reader.
+		// UnexpectedEOF is the reader saying the body was cut off, and those
+		// bytes are not staged. Committing them would leave a partial blob
+		// that a later download can return as a complete file.
+		if n > 0 && (err == nil || err == io.EOF) {
 			id, idErr := newBlockID()
 			if idErr != nil {
 				return nil, 0, fmt.Errorf("failed to generate azure block id: %w", idErr)
@@ -499,12 +519,7 @@ func stageBlocks(ctx context.Context, bb *blockblob.Client, fr io.Reader, p stri
 			ids = append(ids, id)
 			total += int64(n)
 		}
-		// ReadFull returns ErrUnexpectedEOF for a short final block and for a
-		// body that ends before its advertised length. Those two are not
-		// distinguishable here. Callers that know the source size must
-		// compare it with the returned count before treating the write as
-		// complete.
-		if err == io.EOF || err == io.ErrUnexpectedEOF {
+		if err == io.EOF {
 			break
 		}
 		if err != nil {
@@ -512,6 +527,24 @@ func stageBlocks(ctx context.Context, bb *blockblob.Client, fr io.Reader, p stri
 		}
 	}
 	return ids, total, nil
+}
+
+// readBlock fills buf from r. A clean end, including a short final block,
+// returns io.EOF. Any other error, including io.ErrUnexpectedEOF from the
+// underlying reader, is returned as-is so the caller does not commit it.
+func readBlock(r io.Reader, buf []byte) (int, error) {
+	total := 0
+	for total < len(buf) {
+		n, err := r.Read(buf[total:])
+		total += n
+		if err != nil {
+			return total, err
+		}
+		if n == 0 {
+			return total, io.ErrNoProgress
+		}
+	}
+	return total, nil
 }
 
 // nopCloser is what StageBlock requires: a ReadSeekCloser. Closing it must
@@ -624,7 +657,11 @@ func (s *blobAppendStore) unlock(ctx context.Context) error {
 	if s.leaseClient == nil {
 		return nil
 	}
-	_, err := s.leaseClient.ReleaseLease(ctx, nil)
+	// The append context may already be expired. Release still has to be
+	// attempted, and it cannot wait forever if the endpoint stops answering.
+	releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer releaseCancel()
+	_, err := s.leaseClient.ReleaseLease(releaseCtx, nil)
 	s.leaseClient = nil
 	s.leaseID = ""
 	return err

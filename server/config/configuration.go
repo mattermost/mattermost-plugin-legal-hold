@@ -51,8 +51,11 @@ type AzureBlobSettings struct {
 	PathPrefix     string
 	Cloud          string
 	Endpoint       string
-	// SSL is a pointer so an omitted value stays nil and the backend keeps HTTPS.
-	// An explicit false is the only way to send the access key over HTTP.
+	// SSL selects the scheme for the commercial and government clouds. Nil
+	// stays HTTPS. An explicit false uses HTTP, which sends the request
+	// without TLS. Shared Key authentication still sends a signature, not the
+	// raw access key. A custom cloud ignores SSL: ServiceURL returns Endpoint
+	// unchanged, so that URL's scheme is the transport.
 	SSL                        *bool
 	RequestTimeoutMilliseconds int64
 }

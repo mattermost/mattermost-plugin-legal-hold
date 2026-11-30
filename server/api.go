@@ -379,7 +379,8 @@ func (p *Plugin) runSingleLegalHold(w http.ResponseWriter, r *http.Request) {
 // store the attachments are copied from. A green test of only the destination
 // can still be followed by a hold that cannot read the originals.
 func (p *Plugin) testSelectedAndSourceFilestores() (string, error) {
-	filesBackend, err := p.openFileBackend()
+	conf := p.getConfiguration()
+	filesBackend, err := p.openFileBackend(conf)
 	if err != nil {
 		return "", errors.Wrap(err, "unable to initialize the file store")
 	}
@@ -387,7 +388,7 @@ func (p *Plugin) testSelectedAndSourceFilestores() (string, error) {
 		return "", errors.Wrap(err, "failed to connect to the selected filestore")
 	}
 
-	if p.getConfiguration().AmazonS3BucketSettings.EffectiveDriver() == config.FilestoreDriverServer {
+	if conf.AmazonS3BucketSettings.EffectiveDriver() == config.FilestoreDriverServer {
 		return "Successfully connected to the selected filestore", nil
 	}
 	if p.Client.Configuration.GetUnsanitizedConfig() == nil {

@@ -430,7 +430,7 @@ const FilestoreSettings = (props: Props) => {
                         <TextSetting
                             id='com.mattermost.plugin-legal-hold.AzureEndpoint'
                             name='Endpoint'
-                            helpText='Full blob service URL, including the scheme and account. Example: https://account.blob.core.windows.net/'
+                            helpText='Full blob service URL, including http or https. That scheme is the transport. The SSL setting does not apply to a custom endpoint.'
                             value={azure.Endpoint}
                             onChange={(value) => {
                                 invalidateConnectionTest();
@@ -438,16 +438,18 @@ const FilestoreSettings = (props: Props) => {
                             }}
                         />
                     )}
-                    <BooleanSetting
-                        id='com.mattermost.plugin-legal-hold.AzureSSL'
-                        name='SSL'
-                        helpText='Use HTTPS. Turn this off only for a local emulator.'
-                        value={azure.SSL}
-                        onChange={(value) => {
-                            invalidateConnectionTest();
-                            setAzure('SSL', value);
-                        }}
-                    />
+                    {azure.Cloud !== 'custom' && (
+                        <BooleanSetting
+                            id='com.mattermost.plugin-legal-hold.AzureSSL'
+                            name='SSL'
+                            helpText='Use HTTPS for the commercial or government endpoint. Turn this off only for a local emulator. A custom endpoint uses the scheme in its URL instead.'
+                            value={azure.SSL}
+                            onChange={(value) => {
+                                invalidateConnectionTest();
+                                setAzure('SSL', value);
+                            }}
+                        />
+                    )}
                 </>
             )}
             {formState.DriverName === 'local' && (

@@ -170,8 +170,9 @@ func validAccountName(name string) bool {
 }
 
 // ServiceURL is the blob endpoint the SDK signs against.
-// Commercial and government are vhost-style. Custom is the admin-supplied
-// URL unchanged (Azurite, a proxy, or a non-public cloud).
+// Commercial and government are vhost-style, and SSL selects http or https
+// for those two clouds. Custom returns Endpoint unchanged, including its
+// scheme, so SSL does not apply there.
 func ServiceURL(s Settings) (string, error) {
 	s = s.withDefaults()
 	scheme := "https"

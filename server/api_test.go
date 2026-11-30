@@ -175,6 +175,7 @@ func TestTestAmazonS3Connection(t *testing.T) {
 	api.On("HasPermissionTo", "test_user_id", model.PermissionManageSystem).Return(true)
 	api.On("LogInfo", mock.Anything).Maybe()
 	api.On("LogError", mock.Anything, mock.Anything).Maybe()
+	api.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Maybe()
 	api.On("GetUnsanitizedConfig").Return(&model.Config{
 		FileSettings: model.FileSettings{
 			DriverName: model.NewPointer(model.ImageDriverLocal),

@@ -5,6 +5,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/blob"
 	"github.com/pkg/errors"
 )
@@ -27,11 +28,12 @@ type rangeReader struct {
 	idle       time.Duration
 	blobClient blobDownloader
 	size       int64
+	etag       azcore.ETag
 	offset     int64
 	body       io.ReadCloser
 }
 
-func newRangeReader(client blobDownloader, size int64, idle time.Duration) *rangeReader {
+func newRangeReader(client blobDownloader, size int64, etag azcore.ETag, idle time.Duration) *rangeReader {
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &rangeReader{
 		ctx:        ctx,
@@ -39,6 +41,7 @@ func newRangeReader(client blobDownloader, size int64, idle time.Duration) *rang
 		idle:       idle,
 		blobClient: client,
 		size:       size,
+		etag:       etag,
 	}
 	if idle > 0 {
 		r.timer = time.AfterFunc(idle, cancel)
@@ -57,9 +60,16 @@ func (r *rangeReader) Read(p []byte) (int, error) {
 		return 0, io.EOF
 	}
 	if r.body == nil {
-		resp, err := r.blobClient.DownloadStream(r.ctx, &blob.DownloadStreamOptions{
+		opts := &blob.DownloadStreamOptions{
 			Range: blob.HTTPRange{Offset: r.offset, Count: 0},
-		})
+		}
+		if r.etag != "" {
+			match := r.etag
+			opts.AccessConditions = &blob.AccessConditions{
+				ModifiedAccessConditions: &blob.ModifiedAccessConditions{IfMatch: &match},
+			}
+		}
+		resp, err := r.blobClient.DownloadStream(r.ctx, opts)
 		if err != nil {
 			return 0, errors.Wrap(err, "failed to open azure range stream")
 		}
