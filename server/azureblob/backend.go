@@ -21,6 +21,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/container"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/lease"
 	"github.com/google/uuid"
+	"github.com/mattermost/mattermost/server/public/shared/httpservice"
 	"github.com/mattermost/mattermost/server/v8/platform/shared/filestore"
 )
 
@@ -38,6 +39,10 @@ const (
 	azureConsolidateBlockBytes = 64 * 1024 * 1024
 
 	appendCommitAttempts = 8
+
+	// maxEmptyReads matches bufio. A Reader may return 0, nil. One such read
+	// is not a failure, and a reader that never returns data must still stop.
+	maxEmptyReads = 100
 )
 
 // errAppendConflict is the local stand-in for Azure's 412 ConditionNotMet.
@@ -111,15 +116,19 @@ func newClient(settings Settings, serviceURL string) (*azblob.Client, error) {
 
 // clientOptions uses the SDK default transport for the public Azure clouds.
 // A private endpoint still presents the commercial or government hostname, so
-// the default transport is the right one there. Custom clouds (Azurite, a
-// proxy) get an ordinary HTTP client because those hosts are often private.
+// the default transport is the right one there. A custom cloud can name any
+// host, so it uses the same transport as the Mattermost Azure file store.
+// AllowedUntrustedInternalConnections is the server policy. An empty list
+// rejects reserved and self-assigned addresses.
 func clientOptions(settings Settings) *azblob.ClientOptions {
 	if settings.Cloud != CloudCustom {
 		return nil
 	}
 	return &azblob.ClientOptions{
 		ClientOptions: azcore.ClientOptions{
-			Transport: &http.Client{Transport: http.DefaultTransport},
+			Transport: &http.Client{
+				Transport: httpservice.NewTransportForInternalConnections(false, settings.AllowedUntrustedInternalConnections),
+			},
 		},
 	}
 }
@@ -534,6 +543,7 @@ func stageBlocks(ctx context.Context, bb *blockblob.Client, fr io.Reader, p stri
 // underlying reader, is returned as-is so the caller does not commit it.
 func readBlock(r io.Reader, buf []byte) (int, error) {
 	total := 0
+	emptyReads := 0
 	for total < len(buf) {
 		n, err := r.Read(buf[total:])
 		total += n
@@ -541,8 +551,13 @@ func readBlock(r io.Reader, buf []byte) (int, error) {
 			return total, err
 		}
 		if n == 0 {
-			return total, io.ErrNoProgress
+			emptyReads++
+			if emptyReads >= maxEmptyReads {
+				return total, io.ErrNoProgress
+			}
+			continue
 		}
+		emptyReads = 0
 	}
 	return total, nil
 }

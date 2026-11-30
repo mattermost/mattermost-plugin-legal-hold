@@ -27,3 +27,40 @@ func TestReadBlockKeepsUnexpectedEOF(t *testing.T) {
 	require.Equal(t, 3, n)
 	require.False(t, errors.Is(err, io.EOF))
 }
+
+type zeroThenData struct {
+	zeros int
+	rest  []byte
+}
+
+func (z *zeroThenData) Read(p []byte) (int, error) {
+	if z.zeros > 0 {
+		z.zeros--
+		return 0, nil
+	}
+	if len(z.rest) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, z.rest)
+	z.rest = z.rest[n:]
+	if len(z.rest) == 0 {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+func TestReadBlockRetriesAZeroByteRead(t *testing.T) {
+	n, err := readBlock(&zeroThenData{zeros: 2, rest: []byte("ab")}, make([]byte, 8))
+	require.ErrorIs(t, err, io.EOF)
+	require.Equal(t, 2, n)
+}
+
+type emptyReader struct{}
+
+func (emptyReader) Read([]byte) (int, error) { return 0, nil }
+
+func TestReadBlockStopsAfterEmptyReads(t *testing.T) {
+	n, err := readBlock(emptyReader{}, make([]byte, 8))
+	require.ErrorIs(t, err, io.ErrNoProgress)
+	require.Equal(t, 0, n)
+}

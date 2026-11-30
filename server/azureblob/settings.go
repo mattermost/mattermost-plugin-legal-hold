@@ -37,6 +37,10 @@ type Settings struct {
 	Endpoint                   string
 	SSL                        *bool
 	RequestTimeoutMilliseconds *int64
+	// AllowedUntrustedInternalConnections is the server ServiceSettings value.
+	// It is applied only to a custom endpoint. It is not part of the saved
+	// plugin form.
+	AllowedUntrustedInternalConnections string
 }
 
 func (s Settings) ssl() bool {

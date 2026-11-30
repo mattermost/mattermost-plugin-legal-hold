@@ -187,7 +187,10 @@ func (p *Plugin) Reconfigure() error {
 	}
 
 	sourceBackend := filesBackend
-	if conf.AmazonS3BucketSettings.EffectiveDriver() != config.FilestoreDriverServer {
+	// An empty Azure account already opened the Mattermost store above. A
+	// second client for that same store would fail the pointer comparison in
+	// copyAttachment and stream every attachment instead of copying in place.
+	if !usesServerFileStore(conf) {
 		fileSettings, settingsErr := p.serverFileSettings()
 		if settingsErr != nil {
 			return settingsErr
@@ -304,6 +307,7 @@ func (p *Plugin) openFileBackend(conf *config.Configuration) (filestore.FileBack
 			return p.newFileBackend(fileSettings)
 		}
 		p.Client.Log.Debug("Legal hold filestore is a dedicated Azure Blob container", "account", settings.StorageAccount, "container", settings.Container, "auth_mode", settings.AuthMode)
+		settings.AllowedUntrustedInternalConnections = p.allowedUntrustedConnections()
 		return azureblob.New(settings)
 	case config.FilestoreDriverLocal:
 		if conf.AmazonS3BucketSettings.Directory == "" {
@@ -351,12 +355,30 @@ func pluginAzureSettings(in config.AzureBlobSettings) azureblob.Settings {
 // running server already applied. That snapshot includes Azure fields and the
 // untrusted-connection policy, so a native azureblob server store uses
 // Mattermost's own client rather than a second copy of the settings.
+// usesServerFileStore reports whether the hold is written to the store
+// Mattermost is already using. Azure with a blank account is that case.
+func usesServerFileStore(conf *config.Configuration) bool {
+	switch conf.AmazonS3BucketSettings.EffectiveDriver() {
+	case config.FilestoreDriverServer:
+		return true
+	case config.FilestoreDriverAzure:
+		return strings.TrimSpace(conf.AmazonS3BucketSettings.Azure.StorageAccount) == ""
+	default:
+		return false
+	}
+}
+
+func (p *Plugin) allowedUntrustedConnections() string {
+	cfg := p.Client.Configuration.GetUnsanitizedConfig()
+	if cfg == nil || cfg.ServiceSettings.AllowedUntrustedInternalConnections == nil {
+		return ""
+	}
+	return *cfg.ServiceSettings.AllowedUntrustedInternalConnections
+}
+
 func (p *Plugin) newFileBackend(fileSettings mattermostModel.FileSettings) (filestore.FileBackend, error) {
 	fileSettings.SetDefaults(true)
-	allowed := ""
-	if cfg := p.Client.Configuration.GetUnsanitizedConfig(); cfg != nil && cfg.ServiceSettings.AllowedUntrustedInternalConnections != nil {
-		allowed = *cfg.ServiceSettings.AllowedUntrustedInternalConnections
-	}
+	allowed := p.allowedUntrustedConnections()
 	driver := ""
 	if fileSettings.DriverName != nil {
 		driver = *fileSettings.DriverName

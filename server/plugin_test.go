@@ -423,6 +423,11 @@ func TestOpenFileBackendAzureAccountStaysDedicated(t *testing.T) {
 	p.SetDriver(&plugintest.Driver{})
 	p.Client = pluginapi.NewClient(p.API, p.Driver)
 	api.On("LogDebug", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Maybe()
+	api.On("GetUnsanitizedConfig").Return(&mattermostModel.Config{
+		ServiceSettings: mattermostModel.ServiceSettings{
+			AllowedUntrustedInternalConnections: mattermostModel.NewPointer("10.42.0.0/16"),
+		},
+	})
 	p.setConfiguration(&config.Configuration{
 		AmazonS3BucketSettings: config.AmazonS3BucketSettings{
 			DriverName: config.FilestoreDriverAzure,
@@ -436,6 +441,30 @@ func TestOpenFileBackendAzureAccountStaysDedicated(t *testing.T) {
 	_, err := p.openFileBackend(p.getConfiguration())
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "missing azure container setting")
+}
+
+func TestUsesServerFileStore(t *testing.T) {
+	blankAzure := &config.Configuration{AmazonS3BucketSettings: config.AmazonS3BucketSettings{
+		DriverName: config.FilestoreDriverAzure,
+		Azure:      config.AzureBlobSettings{StorageAccount: "  "},
+	}}
+	require.True(t, usesServerFileStore(blankAzure))
+
+	dedicated := &config.Configuration{AmazonS3BucketSettings: config.AmazonS3BucketSettings{
+		DriverName: config.FilestoreDriverAzure,
+		Azure:      config.AzureBlobSettings{StorageAccount: "holdfiles"},
+	}}
+	require.False(t, usesServerFileStore(dedicated))
+
+	server := &config.Configuration{AmazonS3BucketSettings: config.AmazonS3BucketSettings{
+		DriverName: config.FilestoreDriverServer,
+	}}
+	require.True(t, usesServerFileStore(server))
+
+	s3 := &config.Configuration{AmazonS3BucketSettings: config.AmazonS3BucketSettings{
+		DriverName: config.FilestoreDriverS3,
+	}}
+	require.False(t, usesServerFileStore(s3))
 }
 
 func TestConfigDSN(t *testing.T) {

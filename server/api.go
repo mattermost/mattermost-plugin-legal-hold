@@ -16,7 +16,6 @@ import (
 	"github.com/mattermost/mattermost/server/public/plugin"
 	"github.com/pkg/errors"
 
-	"github.com/mattermost/mattermost-plugin-legal-hold/server/config"
 	"github.com/mattermost/mattermost-plugin-legal-hold/server/model"
 )
 
@@ -388,7 +387,7 @@ func (p *Plugin) testSelectedAndSourceFilestores() (string, error) {
 		return "", errors.Wrap(err, "failed to connect to the selected filestore")
 	}
 
-	if conf.AmazonS3BucketSettings.EffectiveDriver() == config.FilestoreDriverServer {
+	if usesServerFileStore(conf) {
 		return "Successfully connected to the selected filestore", nil
 	}
 	if p.Client.Configuration.GetUnsanitizedConfig() == nil {
