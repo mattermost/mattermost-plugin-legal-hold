@@ -169,10 +169,13 @@ func (p *Plugin) Reconfigure() error {
 
 	// Reinitialise the filestore backend. A dedicated S3 bucket, Azure Blob
 	// container, or local directory is used when selected. Otherwise the
-	// server file store is used, including its own azureblob driver.
-	// A failure leaves the saved selection unchanged. Switching stores on a
-	// transient error would send later reads and writes to a different place
-	// than the archives already written.
+	// server file store is used, including a blobfuse mount and the server's
+	// own azureblob driver. An Azure Blob selection with no storage account
+	// means that existing store: the plugin form was saved before an account
+	// was entered, and failing activation there takes the whole plugin down.
+	// A failure of a store that was actually configured leaves the saved
+	// selection unchanged. Switching stores on a transient error would send
+	// later reads and writes to a different place than the archives already written.
 	filesBackend, err := p.openFileBackend()
 	if err != nil {
 		p.Client.Log.Error("unable to initialize the files storage", "err", err)
@@ -279,6 +282,23 @@ func (p *Plugin) openFileBackend() (filestore.FileBackend, error) {
 		return filestore.NewFileBackend(FixedFileSettingsToFileBackendSettings(settings))
 	case config.FilestoreDriverAzure:
 		settings := pluginAzureSettings(conf.AmazonS3BucketSettings.Azure)
+		// No account means "use the store Mattermost is already using". On a
+		// blobfuse cluster that store is the local driver pointed at the mount.
+		// On a native azureblob cluster it is the server's Azure file settings.
+		// A saved account still opens that dedicated container, and a missing
+		// container or key on that account is still an error.
+		if strings.TrimSpace(settings.StorageAccount) == "" {
+			fileSettings, err := p.serverFileSettings()
+			if err != nil {
+				return nil, err
+			}
+			driver := ""
+			if fileSettings.DriverName != nil {
+				driver = *fileSettings.DriverName
+			}
+			p.Client.Log.Info("Legal hold Azure Blob account is empty; using the Mattermost file store", "server_driver", driver)
+			return p.newFileBackend(fileSettings)
+		}
 		p.Client.Log.Debug("Legal hold filestore is a dedicated Azure Blob container", "account", settings.StorageAccount, "container", settings.Container, "auth_mode", settings.AuthMode)
 		return azureblob.New(settings)
 	case config.FilestoreDriverLocal:
@@ -290,11 +310,19 @@ func (p *Plugin) openFileBackend() (filestore.FileBackend, error) {
 			Directory:  conf.AmazonS3BucketSettings.Directory,
 		})
 	default:
-		if p.Client.Configuration.GetUnsanitizedConfig() == nil {
-			return nil, errors.New("server configuration is not available")
+		fileSettings, err := p.serverFileSettings()
+		if err != nil {
+			return nil, err
 		}
-		return p.newFileBackend(p.Client.Configuration.GetUnsanitizedConfig().FileSettings)
+		return p.newFileBackend(fileSettings)
 	}
+}
+
+func (p *Plugin) serverFileSettings() (mattermostModel.FileSettings, error) {
+	if p.Client.Configuration.GetUnsanitizedConfig() == nil {
+		return mattermostModel.FileSettings{}, errors.New("server configuration is not available")
+	}
+	return p.Client.Configuration.GetUnsanitizedConfig().FileSettings, nil
 }
 
 func pluginAzureSettings(in config.AzureBlobSettings) azureblob.Settings {

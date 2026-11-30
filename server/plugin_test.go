@@ -8,8 +8,12 @@ import (
 
 	mattermostModel "github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin/plugintest"
+	"github.com/mattermost/mattermost/server/public/pluginapi"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+
+	"github.com/mattermost/mattermost-plugin-legal-hold/server/config"
 )
 
 func TestPlugin_getConfiguration(t *testing.T) {
@@ -347,6 +351,61 @@ func TestLoadServerConfigJSON(t *testing.T) {
 		})
 		require.Error(t, err)
 	})
+}
+
+func TestOpenFileBackendEmptyAzureUsesServerStore(t *testing.T) {
+	dir := t.TempDir()
+	p := &Plugin{}
+	api := &plugintest.API{}
+	p.SetAPI(api)
+	p.SetDriver(&plugintest.Driver{})
+	p.Client = pluginapi.NewClient(p.API, p.Driver)
+	api.On("LogInfo", mock.Anything, mock.Anything, mock.Anything).Maybe()
+	api.On("LogDebug", mock.Anything, mock.Anything).Maybe()
+	api.On("GetUnsanitizedConfig").Return(&mattermostModel.Config{
+		FileSettings: mattermostModel.FileSettings{
+			DriverName: mattermostModel.NewPointer(mattermostModel.ImageDriverLocal),
+			Directory:  mattermostModel.NewPointer(dir),
+		},
+	})
+	p.setConfiguration(&config.Configuration{
+		AmazonS3BucketSettings: config.AmazonS3BucketSettings{
+			DriverName: config.FilestoreDriverAzure,
+			Azure:      config.AzureBlobSettings{AuthMode: "shared_key"},
+		},
+	})
+
+	backend, err := p.openFileBackend()
+	require.NoError(t, err)
+	require.Equal(t, mattermostModel.ImageDriverLocal, backend.DriverName())
+
+	_, err = backend.WriteFile(strings.NewReader("hold"), "holds/index.json")
+	require.NoError(t, err)
+	written, err := os.ReadFile(filepath.Join(dir, "holds", "index.json"))
+	require.NoError(t, err)
+	require.Equal(t, "hold", string(written))
+}
+
+func TestOpenFileBackendAzureAccountStaysDedicated(t *testing.T) {
+	p := &Plugin{}
+	api := &plugintest.API{}
+	p.SetAPI(api)
+	p.SetDriver(&plugintest.Driver{})
+	p.Client = pluginapi.NewClient(p.API, p.Driver)
+	api.On("LogDebug", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Maybe()
+	p.setConfiguration(&config.Configuration{
+		AmazonS3BucketSettings: config.AmazonS3BucketSettings{
+			DriverName: config.FilestoreDriverAzure,
+			Azure: config.AzureBlobSettings{
+				StorageAccount: "holdfiles",
+				AuthMode:       "shared_key",
+			},
+		},
+	})
+
+	_, err := p.openFileBackend()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "missing azure container setting")
 }
 
 func TestConfigDSN(t *testing.T) {

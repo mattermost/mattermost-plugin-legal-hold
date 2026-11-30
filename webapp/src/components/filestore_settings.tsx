@@ -161,7 +161,7 @@ const isSettingFormDirty = () => {
 const driverHelp: Record<DriverName, string> = {
     server: 'Legal holds are written to the file store configured under Environment > File Storage. That covers local disk, a blobfuse mount, Amazon S3, and Azure Blob.',
     amazons3: 'Legal holds are written to this S3 bucket instead of the Mattermost file store.',
-    azureblob: 'Legal holds are written to this Azure Blob container instead of the Mattermost file store.',
+    azureblob: 'Leave the storage account empty to use the file store Mattermost is already using, including a blobfuse mount. Fill in the account and container only when legal holds should go to a different Azure Blob container.',
     local: 'Legal holds are written to this directory on the Mattermost server. Use a path on a blobfuse mount when the container is mounted as a filesystem.',
 };
 
@@ -350,7 +350,7 @@ const FilestoreSettings = (props: Props) => {
                     <TextSetting
                         id='com.mattermost.plugin-legal-hold.AzureStorageAccount'
                         name='Storage account'
-                        helpText='The Azure storage account name.'
+                        helpText='Leave this empty to use the Mattermost file store. Set it, with a container, to write legal holds to a different Azure Blob account.'
                         value={azure.StorageAccount}
                         onChange={(value) => {
                             invalidateConnectionTest();
