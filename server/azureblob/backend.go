@@ -21,7 +21,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/container"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/lease"
 	"github.com/google/uuid"
-	"github.com/mattermost/mattermost-server/v6/shared/filestore"
+	"github.com/mattermost/mattermost/server/v8/platform/shared/filestore"
 )
 
 const (
@@ -170,6 +170,16 @@ func (b *Backend) blockBlobClient(p string) (*blockblob.Client, error) {
 
 func (b *Backend) containerClient() *container.Client {
 	return b.client.ServiceClient().NewContainerClient(b.container)
+}
+
+func (b *Backend) DriverName() string {
+	return "azureblob"
+}
+
+// ZipReader is part of the server filestore interface. Legal hold exports
+// write index and message files directly, so this store does not zip a prefix.
+func (b *Backend) ZipReader(string, bool) (io.ReadCloser, error) {
+	return nil, fmt.Errorf("zip reader is not implemented for the legal hold azure blob store")
 }
 
 func (b *Backend) TestConnection() error {

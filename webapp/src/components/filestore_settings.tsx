@@ -1,14 +1,14 @@
-import React, {useMemo, useRef, useState} from 'react';
+import {useMemo, useRef, useState} from 'react';
+import type {ReactNode} from 'react';
 
-import {IntlProvider} from 'react-intl';
+import {Button} from '@mattermost/compass-ui/components/button';
+import {SectionNotice} from '@mattermost/compass-ui/components/section-notice';
 
 import Client from '@/client';
 
 import BooleanSetting from './admin_console_settings/boolean_setting';
 import TextSetting from './admin_console_settings/text_setting';
-import SaveButton from './mattermost-webapp/save_button';
 import BaseSetting from './admin_console_settings/base_setting';
-import StatusMessage from './admin_console_settings/status_message';
 import SecretTextSetting from './admin_console_settings/secret_text_setting';
 
 type DriverName = 'server' | 'amazons3' | 'azureblob' | 'local';
@@ -217,19 +217,21 @@ const FilestoreSettings = (props: Props) => {
         }
     };
 
-    let statusMessage: React.ReactNode | undefined;
+    let statusMessage: ReactNode;
     if (error) {
         statusMessage = (
-            <StatusMessage
-                state='warn'
-                message={error}
+            <SectionNotice
+                role='alert'
+                type='warning'
+                title={error}
             />
         );
     } else if (message) {
         statusMessage = (
-            <StatusMessage
-                state='success'
-                message={message}
+            <SectionNotice
+                role='status'
+                type='success'
+                title={message}
             />
         );
     }
@@ -238,7 +240,7 @@ const FilestoreSettings = (props: Props) => {
     const azure = formState.Azure;
 
     return (
-        <IntlProvider locale='en-US'>
+        <>
             <BaseSetting
                 id='com.mattermost.plugin-legal-hold.FilestoreDriver'
                 name='Filestore'
@@ -465,17 +467,17 @@ const FilestoreSettings = (props: Props) => {
                 id=''
                 name=''
             >
-                <SaveButton
+                <Button
                     type='button'
-                    btnClass='btn-tertiary'
-                    saving={testingConnection}
-                    savingMessage={''}
-                    defaultMessage={'Test Connection'}
+                    emphasis='tertiary'
+                    loading={testingConnection}
                     onClick={testConnection}
-                />
+                >
+                    {'Test connection'}
+                </Button>
                 {statusMessage}
             </BaseSetting>
-        </IntlProvider>
+        </>
     );
 };
 

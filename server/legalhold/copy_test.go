@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mattermost/mattermost-server/v6/shared/filestore"
+	"github.com/mattermost/mattermost/server/v8/platform/shared/filestore"
 	"github.com/minio/minio-go/v7"
 	"github.com/stretchr/testify/require"
 
@@ -123,6 +123,12 @@ func newMemBackend(files map[string][]byte) *memBackend {
 		files = map[string][]byte{}
 	}
 	return &memBackend{files: files}
+}
+
+func (m *memBackend) DriverName() string { return "local" }
+
+func (m *memBackend) ZipReader(string, bool) (io.ReadCloser, error) {
+	return nil, io.ErrUnexpectedEOF
 }
 
 func (m *memBackend) TestConnection() error { return nil }
