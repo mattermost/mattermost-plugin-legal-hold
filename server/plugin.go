@@ -208,7 +208,23 @@ func (p *Plugin) Reconfigure() error {
 		if err = filesBackend.TestConnection(); err != nil {
 			err = errors.Wrap(err, "connection test for filestore failed")
 			p.Client.Log.Error(err.Error())
-			return err
+			// Returning here would stop the plugin from activating, and the
+			// admin could not reach the settings form to correct a wrong
+			// bucket, container or key. A dedicated store therefore falls back
+			// to the Mattermost file store for this run. The saved selection
+			// is not changed, so the next configuration save or restart tests
+			// the dedicated store again. The server store has no other store
+			// to fall back to, so its failure is still returned.
+			if usesServerFileStore(conf) {
+				return err
+			}
+			p.Client.Log.Warn("Using the Mattermost file store because the dedicated filestore is not reachable")
+			filesBackend = sourceBackend
+			if err = filesBackend.TestConnection(); err != nil {
+				err = errors.Wrap(err, "connection test for the Mattermost file store failed")
+				p.Client.Log.Error(err.Error())
+				return err
+			}
 		}
 		if sourceBackend != filesBackend {
 			if err = sourceBackend.TestConnection(); err != nil {
