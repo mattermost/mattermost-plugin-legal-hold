@@ -640,8 +640,7 @@ func isSourceMissing(err error) bool {
 	if bloberror.HasCode(err, bloberror.BlobNotFound) {
 		return true
 	}
-	var s3Err minio.ErrorResponse
-	if errors.As(err, &s3Err) {
+	if s3Err, ok := errors.AsType[minio.ErrorResponse](err); ok {
 		return s3Err.Code == "NoSuchKey" || s3Err.Code == "NotFound"
 	}
 	return false

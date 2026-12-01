@@ -252,7 +252,7 @@ func TestLoadServerConfigJSON(t *testing.T) {
 		for range 5 {
 			wd = filepath.Join(wd, "level")
 		}
-		require.NoError(t, os.MkdirAll(wd, 0o755))
+		require.NoError(t, os.MkdirAll(wd, 0o750))
 		t.Chdir(wd)
 		stale := filepath.Join(root, "config", "config.json")
 		live := filepath.Join(wd, "config.json")
@@ -385,7 +385,7 @@ func TestOpenFileBackendEmptyAzureUsesServerStore(t *testing.T) {
 
 	_, err = backend.WriteFile(strings.NewReader("hold"), "holds/index.json")
 	require.NoError(t, err)
-	written, err := os.ReadFile(filepath.Join(dir, "holds", "index.json"))
+	written, err := os.ReadFile(filepath.Join(dir, "holds", "index.json")) //nolint:gosec // path is under t.TempDir()
 	require.NoError(t, err)
 	require.Equal(t, "hold", string(written))
 }

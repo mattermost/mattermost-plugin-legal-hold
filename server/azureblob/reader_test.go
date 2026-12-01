@@ -21,7 +21,7 @@ type fakeDownloader struct {
 func (f *fakeDownloader) DownloadStream(ctx context.Context, opts *blob.DownloadStreamOptions) (blob.DownloadStreamResponse, error) {
 	f.ctx = ctx
 	f.opts = opts
-	return blob.DownloadStreamResponse{DownloadResponse: blob.DownloadResponse{Body: f.body}}, nil
+	return blob.DownloadStreamResponse{Body: f.body}, nil
 }
 
 func TestRangeReaderStaysOpenPastTheRequestTimeout(t *testing.T) {
@@ -51,7 +51,7 @@ func (b *stallBody) Close() error { return nil }
 type stallDownloader struct{}
 
 func (s *stallDownloader) DownloadStream(ctx context.Context, _ *blob.DownloadStreamOptions) (blob.DownloadStreamResponse, error) {
-	return blob.DownloadStreamResponse{DownloadResponse: blob.DownloadResponse{Body: &stallBody{ctx: ctx}}}, nil
+	return blob.DownloadStreamResponse{Body: &stallBody{ctx: ctx}}, nil
 }
 
 func TestRangeReaderMatchesTheETagFromTheSizeRead(t *testing.T) {

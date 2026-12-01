@@ -125,10 +125,8 @@ func clientOptions(settings Settings) *azblob.ClientOptions {
 		return nil
 	}
 	return &azblob.ClientOptions{
-		ClientOptions: azcore.ClientOptions{
-			Transport: &http.Client{
-				Transport: httpservice.NewTransportForInternalConnections(false, settings.AllowedUntrustedInternalConnections),
-			},
+		Transport: &http.Client{
+			Transport: httpservice.NewTransportForInternalConnections(false, settings.AllowedUntrustedInternalConnections),
 		},
 	}
 }
