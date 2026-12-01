@@ -4,12 +4,12 @@ import type {ReactNode} from 'react';
 import {Button} from '@mattermost/compass-ui/components/button';
 import {SectionNotice} from '@mattermost/compass-ui/components/section-notice';
 
-import Client from '@/client';
-
-import BooleanSetting from './admin_console_settings/boolean_setting';
-import TextSetting from './admin_console_settings/text_setting';
 import BaseSetting from './admin_console_settings/base_setting';
+import BooleanSetting from './admin_console_settings/boolean_setting';
 import SecretTextSetting from './admin_console_settings/secret_text_setting';
+import TextSetting from './admin_console_settings/text_setting';
+
+import Client from '@/client';
 
 type DriverName = 'server' | 'amazons3' | 'azureblob' | 'local';
 
