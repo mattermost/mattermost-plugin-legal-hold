@@ -355,20 +355,19 @@ func (b *Backend) MoveFile(oldPath, newPath string) error {
 }
 
 func (b *Backend) WriteFile(fr io.Reader, p string) (int64, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), b.timeout)
-	defer cancel()
-	return b.write(ctx, fr, p)
+	return b.write(context.Background(), fr, p, b.timeout)
 }
 
 // write always stages blocks and commits a block list. A single-shot Put Blob
 // leaves no committed block list, and a later append would replace the blob
-// with only the new bytes.
-func (b *Backend) write(ctx context.Context, fr io.Reader, p string) (int64, error) {
+// with only the new bytes. The timeout applies to each Azure call, so a large
+// upload is not cut off while its blocks keep being accepted.
+func (b *Backend) write(ctx context.Context, fr io.Reader, p string, timeout time.Duration) (int64, error) {
 	bb, err := b.blockBlobClient(p)
 	if err != nil {
 		return 0, err
 	}
-	blockIDs, total, err := stageBlocks(ctx, bb, fr, p, azureBlockSize, "")
+	blockIDs, total, err := stageBlocks(ctx, bb, fr, p, azureBlockSize, "", timeout)
 	if err != nil {
 		return 0, err
 	}
@@ -377,12 +376,17 @@ func (b *Backend) write(ctx context.Context, fr io.Reader, p string) (int64, err
 		if idErr != nil {
 			return 0, fmt.Errorf("failed to generate azure block id: %w", idErr)
 		}
-		if _, sbErr := bb.StageBlock(ctx, id, nopCloser{bytes.NewReader(nil)}, nil); sbErr != nil {
+		stageCtx, cancelStage := context.WithTimeout(ctx, timeout)
+		_, sbErr := bb.StageBlock(stageCtx, id, nopCloser{bytes.NewReader(nil)}, nil)
+		cancelStage()
+		if sbErr != nil {
 			return 0, fmt.Errorf("unable to stage empty block for %q: %w", p, sbErr)
 		}
 		blockIDs = append(blockIDs, id)
 	}
-	if _, err := bb.CommitBlockList(ctx, blockIDs, nil); err != nil {
+	commitCtx, cancelCommit := context.WithTimeout(ctx, timeout)
+	defer cancelCommit()
+	if _, err := bb.CommitBlockList(commitCtx, blockIDs, nil); err != nil {
 		return 0, fmt.Errorf("unable to commit block list for %q: %w", p, err)
 	}
 	return total, nil
@@ -399,7 +403,7 @@ func (b *Backend) AppendFile(fr io.Reader, p string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	store := &blobAppendStore{blocks: blocks, blob: blobs, path: p}
+	store := &blobAppendStore{blocks: blocks, blob: blobs, path: p, timeout: b.timeout}
 	return commitAppend(ctx, store, fr, p)
 }
 
@@ -497,7 +501,7 @@ func (b *Backend) RemoveDirectory(p string) error {
 	return nil
 }
 
-func stageBlocks(ctx context.Context, bb *blockblob.Client, fr io.Reader, p string, blockSize int, leaseID string) ([]string, int64, error) {
+func stageBlocks(ctx context.Context, bb *blockblob.Client, fr io.Reader, p string, blockSize int, leaseID string, timeout time.Duration) ([]string, int64, error) {
 	if blockSize <= 0 {
 		blockSize = azureBlockSize
 	}
@@ -522,7 +526,10 @@ func stageBlocks(ctx context.Context, bb *blockblob.Client, fr io.Reader, p stri
 			if idErr != nil {
 				return nil, 0, fmt.Errorf("failed to generate azure block id: %w", idErr)
 			}
-			if _, sbErr := bb.StageBlock(ctx, id, nopCloser{bytes.NewReader(buf[:n])}, stageOpts); sbErr != nil {
+			stageCtx, cancelStage := context.WithTimeout(ctx, timeout)
+			_, sbErr := bb.StageBlock(stageCtx, id, nopCloser{bytes.NewReader(buf[:n])}, stageOpts)
+			cancelStage()
+			if sbErr != nil {
 				return nil, 0, fmt.Errorf("unable to stage block for %q: %w", p, sbErr)
 			}
 			ids = append(ids, id)
@@ -613,6 +620,7 @@ type blobAppendStore struct {
 	blocks      *blockblob.Client
 	blob        *blob.Client
 	path        string
+	timeout     time.Duration
 	leaseClient *lease.BlobClient
 	leaseID     string
 	stopRenew   context.CancelFunc
@@ -723,7 +731,7 @@ func (s *blobAppendStore) blockList(ctx context.Context) ([]string, azcore.ETag,
 }
 
 func (s *blobAppendStore) stage(ctx context.Context, r io.Reader, blockSize int) ([]string, int64, error) {
-	return stageBlocks(ctx, s.blocks, r, s.path, blockSize, s.leaseID)
+	return stageBlocks(ctx, s.blocks, r, s.path, blockSize, s.leaseID, s.timeout)
 }
 
 func (s *blobAppendStore) open(ctx context.Context, etag azcore.ETag) (io.ReadCloser, error) {
