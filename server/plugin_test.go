@@ -1,12 +1,19 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	mattermostModel "github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin/plugintest"
+	"github.com/mattermost/mattermost/server/public/pluginapi"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+
+	"github.com/mattermost/mattermost-plugin-legal-hold/server/config"
 )
 
 func TestPlugin_getConfiguration(t *testing.T) {
@@ -219,4 +226,257 @@ func TestFixedFileSettingsToFileBackendSettings_NilPointerSafety(t *testing.T) {
 			assert.NotZero(t, result.AmazonS3RequestTimeoutMilliseconds)
 		})
 	})
+}
+
+func TestLoadServerConfigJSON(t *testing.T) {
+	t.Run("relative MM_CONFIG uses the config directory search", func(t *testing.T) {
+		raw, err := loadServerConfigJSON("config.json", func(path string) ([]byte, error) {
+			if strings.HasSuffix(filepath.ToSlash(path), "config/config.json") {
+				return []byte(`{"FileSettings":{"AzureStorageAccount":"resolved"}}`), nil
+			}
+			return nil, os.ErrNotExist
+		}, func() ([]byte, error) {
+			t.Fatal("database reader should not run for a relative file")
+			return nil, nil
+		})
+		require.NoError(t, err)
+		require.Contains(t, string(raw), "resolved")
+	})
+
+	t.Run("relative MM_CONFIG ignores a config file beyond the server search", func(t *testing.T) {
+		// Five levels under a fixture root, not configSearchDepth and not the
+		// checkout path. A shallow working directory used to walk up to / and
+		// treat the filesystem root as a candidate.
+		root := t.TempDir()
+		wd := root
+		for range 5 {
+			wd = filepath.Join(wd, "level")
+		}
+		require.NoError(t, os.MkdirAll(wd, 0o750))
+		t.Chdir(wd)
+		stale := filepath.Join(root, "config", "config.json")
+		live := filepath.Join(wd, "config.json")
+
+		raw, err := loadServerConfigJSON("config.json", func(path string) ([]byte, error) {
+			if path == stale {
+				return []byte(`{"FileSettings":{"AzureStorageAccount":"stale"}}`), nil
+			}
+			if path == live || path == "config.json" {
+				return []byte(`{"FileSettings":{"AzureStorageAccount":"live"}}`), nil
+			}
+			return nil, os.ErrNotExist
+		}, func() ([]byte, error) {
+			t.Fatal("database reader should not run for a relative file")
+			return nil, nil
+		})
+		require.NoError(t, err)
+		require.Contains(t, string(raw), "live")
+		require.NotContains(t, string(raw), "stale")
+	})
+
+	t.Run("relative MM_CONFIG that cannot be found is an error", func(t *testing.T) {
+		_, err := loadServerConfigJSON("config.json", func(string) ([]byte, error) {
+			return nil, os.ErrNotExist
+		}, func() ([]byte, error) {
+			t.Fatal("database reader should not run for a relative file")
+			return nil, nil
+		})
+		require.Error(t, err)
+	})
+
+	t.Run("file error is returned", func(t *testing.T) {
+		_, err := loadServerConfigJSON("/missing/config.json", func(string) ([]byte, error) {
+			return nil, assert.AnError
+		}, func() ([]byte, error) {
+			t.Fatal("database reader should not run for a file path")
+			return nil, nil
+		})
+		require.Error(t, err)
+	})
+
+	t.Run("dsn does not fall through to a file", func(t *testing.T) {
+		_, err := loadServerConfigJSON("postgres://db/mattermost", func(string) ([]byte, error) {
+			t.Fatal("file reader should not run for a DSN")
+			return []byte(`{"FileSettings":{"AzureStorageAccount":"leftover"}}`), nil
+		}, func() ([]byte, error) {
+			return nil, assert.AnError
+		})
+		require.Error(t, err)
+	})
+
+	t.Run("empty MM_CONFIG prefers config/config.json", func(t *testing.T) {
+		raw, err := loadServerConfigJSON("", func(path string) ([]byte, error) {
+			if strings.HasSuffix(filepath.ToSlash(path), "config/config.json") {
+				return []byte(`{"FileSettings":{"AzureStorageAccount":"fromconfigdir"}}`), nil
+			}
+			return nil, os.ErrNotExist
+		}, func() ([]byte, error) {
+			t.Fatal("database reader should not run when MM_CONFIG is empty")
+			return nil, nil
+		})
+		require.NoError(t, err)
+		require.Contains(t, string(raw), "fromconfigdir")
+	})
+
+	t.Run("empty MM_CONFIG falls through to config.json", func(t *testing.T) {
+		raw, err := loadServerConfigJSON("", func(path string) ([]byte, error) {
+			slash := filepath.ToSlash(path)
+			inConfigDir := strings.HasSuffix(slash, "config/"+defaultServerConfigFile)
+			inWorkingDir := slash == defaultServerConfigFile || (strings.HasSuffix(slash, "/"+defaultServerConfigFile) && !inConfigDir)
+			if inWorkingDir {
+				return []byte(`{"FileSettings":{"AzureStorageAccount":"fromcwd"}}`), nil
+			}
+			return nil, os.ErrNotExist
+		}, func() ([]byte, error) {
+			t.Fatal("database reader should not run when MM_CONFIG is empty")
+			return nil, nil
+		})
+		require.NoError(t, err)
+		require.Contains(t, string(raw), "fromcwd")
+	})
+
+	t.Run("empty MM_CONFIG with no default file is env only", func(t *testing.T) {
+		raw, err := loadServerConfigJSON("", func(string) ([]byte, error) {
+			return nil, os.ErrNotExist
+		}, func() ([]byte, error) {
+			t.Fatal("database reader should not run when the default file is missing")
+			return nil, nil
+		})
+		require.NoError(t, err)
+		require.Empty(t, raw)
+	})
+
+	t.Run("empty MM_CONFIG returns a real file error", func(t *testing.T) {
+		_, err := loadServerConfigJSON("", func(string) ([]byte, error) {
+			return nil, os.ErrPermission
+		}, func() ([]byte, error) {
+			t.Fatal("database reader should not run when the default file cannot be read")
+			return nil, nil
+		})
+		require.Error(t, err)
+	})
+}
+
+func TestOpenFileBackendEmptyAzureUsesServerStore(t *testing.T) {
+	dir := t.TempDir()
+	p := &Plugin{}
+	api := &plugintest.API{}
+	p.SetAPI(api)
+	p.SetDriver(&plugintest.Driver{})
+	p.Client = pluginapi.NewClient(p.API, p.Driver)
+	api.On("LogInfo", mock.Anything, mock.Anything, mock.Anything).Maybe()
+	api.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Maybe()
+	api.On("GetUnsanitizedConfig").Return(&mattermostModel.Config{
+		FileSettings: mattermostModel.FileSettings{
+			DriverName: mattermostModel.NewPointer(mattermostModel.ImageDriverLocal),
+			Directory:  mattermostModel.NewPointer(dir),
+		},
+	})
+	p.setConfiguration(&config.Configuration{
+		AmazonS3BucketSettings: config.AmazonS3BucketSettings{
+			DriverName: config.FilestoreDriverAzure,
+			Azure:      config.AzureBlobSettings{AuthMode: "shared_key"},
+		},
+	})
+
+	backend, err := p.openFileBackend(p.getConfiguration())
+	require.NoError(t, err)
+	require.Equal(t, mattermostModel.ImageDriverLocal, backend.DriverName())
+
+	_, err = backend.WriteFile(strings.NewReader("hold"), "holds/index.json")
+	require.NoError(t, err)
+	written, err := os.ReadFile(filepath.Join(dir, "holds", "index.json")) //nolint:gosec // path is under t.TempDir()
+	require.NoError(t, err)
+	require.Equal(t, "hold", string(written))
+}
+
+func TestOpenFileBackendS3IgnoresANestedLocalDriver(t *testing.T) {
+	dir := t.TempDir()
+	p := &Plugin{}
+	api := &plugintest.API{}
+	p.SetAPI(api)
+	p.SetDriver(&plugintest.Driver{})
+	p.Client = pluginapi.NewClient(p.API, p.Driver)
+	api.On("LogDebug", mock.Anything, mock.Anything).Maybe()
+	p.setConfiguration(&config.Configuration{
+		AmazonS3BucketSettings: config.AmazonS3BucketSettings{
+			DriverName: config.FilestoreDriverS3,
+			Settings: mattermostModel.FileSettings{
+				DriverName: mattermostModel.NewPointer(mattermostModel.ImageDriverLocal),
+				Directory:  mattermostModel.NewPointer(dir),
+			},
+		},
+	})
+
+	backend, err := p.openFileBackend(p.getConfiguration())
+	require.NoError(t, err)
+	require.Equal(t, mattermostModel.ImageDriverS3, backend.DriverName())
+	entries, readErr := os.ReadDir(dir)
+	require.NoError(t, readErr)
+	require.Empty(t, entries)
+}
+
+func TestOpenFileBackendAzureAccountStaysDedicated(t *testing.T) {
+	p := &Plugin{}
+	api := &plugintest.API{}
+	p.SetAPI(api)
+	p.SetDriver(&plugintest.Driver{})
+	p.Client = pluginapi.NewClient(p.API, p.Driver)
+	api.On("LogDebug", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Maybe()
+	api.On("GetUnsanitizedConfig").Return(&mattermostModel.Config{
+		ServiceSettings: mattermostModel.ServiceSettings{
+			AllowedUntrustedInternalConnections: mattermostModel.NewPointer("10.42.0.0/16"),
+		},
+	})
+	p.setConfiguration(&config.Configuration{
+		AmazonS3BucketSettings: config.AmazonS3BucketSettings{
+			DriverName: config.FilestoreDriverAzure,
+			Azure: config.AzureBlobSettings{
+				StorageAccount: "holdfiles",
+				AuthMode:       "shared_key",
+			},
+		},
+	})
+
+	_, err := p.openFileBackend(p.getConfiguration())
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "missing azure container setting")
+}
+
+func TestUsesServerFileStore(t *testing.T) {
+	blankAzure := &config.Configuration{AmazonS3BucketSettings: config.AmazonS3BucketSettings{
+		DriverName: config.FilestoreDriverAzure,
+		Azure:      config.AzureBlobSettings{StorageAccount: "  "},
+	}}
+	require.True(t, usesServerFileStore(blankAzure))
+
+	dedicated := &config.Configuration{AmazonS3BucketSettings: config.AmazonS3BucketSettings{
+		DriverName: config.FilestoreDriverAzure,
+		Azure:      config.AzureBlobSettings{StorageAccount: "holdfiles"},
+	}}
+	require.False(t, usesServerFileStore(dedicated))
+
+	server := &config.Configuration{AmazonS3BucketSettings: config.AmazonS3BucketSettings{
+		DriverName: config.FilestoreDriverServer,
+	}}
+	require.True(t, usesServerFileStore(server))
+
+	s3 := &config.Configuration{AmazonS3BucketSettings: config.AmazonS3BucketSettings{
+		DriverName: config.FilestoreDriverS3,
+	}}
+	require.False(t, usesServerFileStore(s3))
+}
+
+func TestConfigDSN(t *testing.T) {
+	driver, dataSource, table, err := configDSN("postgres://user:pass@db:5432/config?sslmode=disable")
+	require.NoError(t, err)
+	require.Equal(t, "postgres", driver)
+	require.Equal(t, "postgres://user:pass@db:5432/config?sslmode=disable", dataSource)
+	require.Equal(t, "configurations", table)
+
+	driver, dataSource, table, err = configDSN("mysql://user:pass@tcp(db:3306)/config")
+	require.NoError(t, err)
+	require.Equal(t, "mysql", driver)
+	require.Equal(t, "user:pass@tcp(db:3306)/config", dataSource)
+	require.Equal(t, "Configurations", table)
 }

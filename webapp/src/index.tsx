@@ -6,7 +6,7 @@ import type {Store} from 'redux';
 
 import type {GlobalState} from '@mattermost/types/store';
 
-import AmazonS3BucketSettings from '@/components/amazon_s3_bucket_settings';
+import FilestoreSettings from '@/components/filestore_settings';
 import LegalHoldsSetting from '@/components/legal_holds_setting';
 import {manifest} from '@/manifest';
 import type {PluginRegistry} from '@/types/mattermost-webapp';
@@ -16,7 +16,7 @@ export default class Plugin {
     public async initialize(registry: PluginRegistry, store: Store<GlobalState>) {
         // @see https://developers.mattermost.com/extend/plugins/webapp/reference/
         registry.registerAdminConsoleCustomSetting('LegalHoldsSettings', LegalHoldsSetting, {showTitle: false});
-        registry.registerAdminConsoleCustomSetting('AmazonS3BucketSettings', AmazonS3BucketSettings, {showTitle: false});
+        registry.registerAdminConsoleCustomSetting('AmazonS3BucketSettings', FilestoreSettings, {showTitle: false});
     }
 }
 
