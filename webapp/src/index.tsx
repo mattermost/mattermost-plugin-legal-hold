@@ -8,7 +8,7 @@ import type {GlobalState} from '@mattermost/types/store';
 
 import FilestoreSettings from '@/components/filestore_settings';
 import LegalHoldsSetting from '@/components/legal_holds_setting';
-import {manifest} from '@/manifest';
+import manifest from '@/manifest';
 import type {PluginRegistry} from '@/types/mattermost-webapp';
 
 export default class Plugin {
