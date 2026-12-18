@@ -29,7 +29,6 @@ default: all
 
 # Verify environment, and define PLUGIN_ID, PLUGIN_VERSION, HAS_SERVER and HAS_WEBAPP as needed.
 include build/setup.mk
-include build/legacy.mk
 
 BUNDLE_NAME ?= $(PLUGIN_ID)-$(PLUGIN_VERSION).tar.gz
 
@@ -53,6 +52,11 @@ all: check-style test dist
 manifest-check:
 	./build/bin/manifest check
 
+## Propagates plugin manifest information into the server/ and webapp/ folders.
+.PHONY: apply
+apply:
+	./build/bin/manifest apply
+
 ## Install go tools
 install-go-tools:
 	@echo Installing go tools
@@ -61,7 +65,7 @@ install-go-tools:
 
 ## Runs eslint and golangci-lint
 .PHONY: check-style
-check-style: manifest-check webapp/node_modules install-go-tools
+check-style: manifest-check apply webapp/node_modules install-go-tools
 	@echo Checking for style guide compliance
 
 ifneq ($(HAS_WEBAPP),)
@@ -136,7 +140,7 @@ endif
 bundle:
 	rm -rf dist/
 	mkdir -p dist/$(PLUGIN_ID)
-	cp $(MANIFEST_FILE) dist/$(PLUGIN_ID)/
+	./build/bin/manifest dist
 ifneq ($(wildcard $(ASSETS_DIR)/.),)
 	cp -r $(ASSETS_DIR) dist/$(PLUGIN_ID)/
 endif
@@ -162,7 +166,7 @@ endif
 
 ## Builds and bundles the plugin.
 .PHONY: dist
-dist:	server webapp processor bundle
+dist:	apply server webapp processor bundle
 
 ## Builds and installs the plugin to a server.
 .PHONY: deploy
@@ -171,7 +175,7 @@ deploy: dist
 
 ## Builds and installs the plugin to a server, updating the webapp automatically when changed.
 .PHONY: watch
-watch: server bundle
+watch: apply server bundle
 ifeq ($(MM_DEBUG),)
 	cd webapp && $(NPM) run build:watch
 else
@@ -225,7 +229,7 @@ detach: setup-attach
 
 ## Runs any lints and unit tests defined for the server, webapp, and processor, if they exist.
 .PHONY: test
-test: webapp/node_modules install-go-tools
+test: apply webapp/node_modules install-go-tools
 ifneq ($(HAS_SERVER),)
 	TEST_DB_DRIVER_NAME=postgres $(GOBIN)/gotestsum -- -v $(GO_TEST_FLAGS) ./server/...
 endif
@@ -236,7 +240,7 @@ endif
 
 ## Creates a coverage report for the server code.
 .PHONY: coverage
-coverage: webapp/node_modules install-go-tools
+coverage: apply webapp/node_modules install-go-tools
 ifneq ($(HAS_SERVER),)
 	$(GO) test $(GO_TEST_FLAGS) -coverprofile=server/coverage.txt ./server/...
 	$(GO) tool cover -html=server/coverage.txt

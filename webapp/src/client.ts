@@ -1,6 +1,6 @@
 import {Client4, ClientError} from '@mattermost/client';
 
-import {manifest} from './manifest';
+import manifest from './manifest';
 
 import type {CreateLegalHold, UpdateLegalHold} from '@/types';
 
